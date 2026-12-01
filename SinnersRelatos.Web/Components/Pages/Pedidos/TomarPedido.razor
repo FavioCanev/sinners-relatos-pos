@@ -204,7 +204,8 @@ else
             @foreach (var producto in ProductosVisibles)
             {
                 var agotado = disponibilidad.TryGetValue(producto.Id, out var disp) && !disp;
-                <button class="producto-card @(agotado ? "agotado" : "")" @onclick="() => OnProductoTapAsync(producto)">
+                <button class="producto-card @(agotado ? "agotado" : "")" data-mantener="@producto.Id"
+                        title="Mantén presionado para ver qué contiene" @onclick="() => OnProductoTapAsync(producto)">
                     <span class="producto-nombre">@producto.Nombre</span>
                     <span class="producto-precio">S/ @producto.Precio.ToString("0.00")</span>
                     @if (!string.IsNullOrWhiteSpace(busqueda))
@@ -325,6 +326,42 @@ else
                 <button class="btn btn-success w-100" @onclick="EmitirYCerrarAsync" disabled="@(medioPagoSeleccionado is null || cerrandoCuenta)">
                     @(cerrandoCuenta ? "Emitiendo..." : $"Emitir {(tipoComprobante == TipoComprobante.Factura ? "factura" : "boleta")} y cerrar")
                 </button>
+            </div>
+        </div>
+    }
+
+    @if (productoInfo is not null)
+    {
+        var receta = productoInfo.Receta.OrderBy(r => r.Ingrediente.Nombre).ToList();
+        <div class="overlay" @onclick="() => productoInfo = null">
+            <div class="panel-modal panel-info" role="dialog" aria-labelledby="infoTitulo" @onclick:stopPropagation="true">
+                <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                    <h5 id="infoTitulo" class="mb-0">@productoInfo.Nombre</h5>
+                    <button class="btn-close" aria-label="Cerrar" @onclick="() => productoInfo = null"></button>
+                </div>
+                <div class="info-precio">S/ @productoInfo.Precio.ToString("0.00")</div>
+
+                @if (string.IsNullOrWhiteSpace(productoInfo.Descripcion) && receta.Count == 0)
+                {
+                    <p class="text-secondary mb-0">Este producto aún no tiene descripción ni ingredientes registrados.</p>
+                }
+                else
+                {
+                    @if (!string.IsNullOrWhiteSpace(productoInfo.Descripcion))
+                    {
+                        <p class="info-descripcion">@productoInfo.Descripcion</p>
+                    }
+                    @if (receta.Count > 0)
+                    {
+                        <div class="info-subtitulo">Ingredientes registrados</div>
+                        <ul class="info-ingredientes">
+                            @foreach (var r in receta)
+                            {
+                                <li><span>@r.Ingrediente.Nombre</span><span class="text-secondary">@r.CantidadRequerida.ToString("0.###") @r.Ingrediente.UnidadMedida</span></li>
+                            }
+                        </ul>
+                    }
+                }
             </div>
         </div>
     }
@@ -669,6 +706,51 @@ else
         transition: border-color 0.12s ease, background 0.12s ease;
     }
 
+    /* Mantener presionado abre la ficha del producto: sin esto el celular seleccionaría el texto
+       o mostraría su menú de copiar/compartir. */
+    .producto-card {
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        user-select: none;
+    }
+
+    .panel-info {
+        max-width: 420px;
+    }
+
+    .info-precio {
+        color: var(--brand-accent);
+        font-weight: 600;
+        margin-bottom: 0.75rem;
+    }
+
+    .info-descripcion {
+        margin-bottom: 0.75rem;
+    }
+
+    .info-subtitulo {
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--text-muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        margin-bottom: 0.35rem;
+    }
+
+    .info-ingredientes {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+    }
+
+    .info-ingredientes li {
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.4rem 0;
+        border-top: 1px solid var(--line);
+    }
+
     .producto-card:hover {
         border-color: var(--brand-primary-border);
         background: var(--surface-2);
@@ -944,6 +1026,7 @@ else
     private Pedido? pedido;
     private List<DetallePedido> yaConfirmados = [];
     private List<Producto> productos = [];
+    private Producto? productoInfo;
     private Dictionary<int, bool> disponibilidad = [];
 
     private string busqueda = "";
@@ -1073,6 +1156,15 @@ else
 
         referenciaHub = DotNetObjectReference.Create(this);
         tokenSuscripcion = await JS.InvokeAsync<int>("comandaHub.subscribe", ComandaEventos.PedidoActualizado, referenciaHub, nameof(OnPedidoActualizado));
+        await JS.InvokeVoidAsync("mantenerPresionado.registrar", referenciaHub);
+    }
+
+    // Llamado desde mantener-presionado.js al mantener presionada una tarjeta del menú.
+    [JSInvokable]
+    public async Task OnMantenerPresionado(int productoId)
+    {
+        productoInfo = await ProductoService.ObtenerPorIdAsync(productoId);
+        await InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]
@@ -1554,6 +1646,7 @@ else
             try
             {
                 await JS.InvokeVoidAsync("comandaHub.unsubscribe", token);
+                await JS.InvokeVoidAsync("mantenerPresionado.liberar");
             }
             catch (JSDisconnectedException)
             {
